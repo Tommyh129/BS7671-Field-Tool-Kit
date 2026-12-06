@@ -8,9 +8,10 @@ import {Modal} from '../Projects';
 import {DocumentPreview,type PreviewRequest} from '../DocumentPreview';
 import {blobDataUrl} from '../pdf';
 import {optimiseLogo} from '../logo';
-import {blankHazard,newRams,copyRams,ramsIssues,outstandingActions,LIKELIHOOD,SEVERITY,riskValue,ramsFilename,type RamsDraft,type RamsTemplate,type Hazard,type IssuedRams,type MethodSection} from './model';
+import {blankHazard,newRams,copyRams,ramsIssues,outstandingActions,LIKELIHOOD,SEVERITY,riskBand,riskSummary,RISK_MATRIX_NOTE,ramsFilename,type RamsDraft,type RamsTemplate,type Hazard,type IssuedRams,type MethodSection} from './model';
 import {ramsPdf} from './pdf';
 import * as API from './client';
+import { useBackHandler } from '../../hooks/useBackHandler';
 
 function Text({label,value,onChange,area=false,type='text'}:{label:string;value:string;onChange:(value:string)=>void;area?:boolean;type?:string}){
   return <label>{label}{area?<textarea value={value} maxLength={12000} onChange={e=>onChange(e.target.value)}/>:<input type={type} value={value} maxLength={500} onChange={e=>onChange(e.target.value)}/>}</label>;
@@ -53,6 +54,16 @@ export function RamsPanel({uid,projectId,project,company,records}:{uid:string;pr
   const open=async(record:BusinessRecord<'ramsDraft'>)=>{await chain.current.catch(()=>{});recordRef.current=record;draftRef.current=structuredClone(record.payload);setEditor(draftRef.current);setPending(await API.pendingRams(uid,record.id));setReviewed(false);setControls(false);setConfirmedName(record.payload.preparedBy);setIssues([]);setSaveStatus('Saved on this device.');};
   const create=async(value=newRams(project,company,auth.currentUser?.displayName||''))=>{const record=await S.saveBusiness(uid,'ramsDraft',projectId,value);await open(record);};
   const close=async()=>{if(draftRef.current&&!pending)await persist(draftRef.current);await chain.current;setEditor(null);draftRef.current=null;recordRef.current=null;setPending(undefined);};
+  const saveSeparateDraft=async()=>{
+    await chain.current.catch(()=>{});
+    if(!draftRef.current||pending)return;
+    const copy=copyRams(draftRef.current);
+    await S.saveBusiness(uid,'ramsDraft',projectId,copy);
+    setEditor(null);draftRef.current=null;recordRef.current=null;setPending(undefined);setError('');
+    setStatus('Your latest edits were saved as a separate draft on this device. The original conflicted draft and cloud version were not overwritten.');
+  };
+  useBackHandler(() => busy, true, 200);
+  useBackHandler(async () => { await run(close); return true; }, !!editor, 20);
   const draftLogo=async(value:RamsDraft)=>value.company.logoId?blobDataUrl(await S.readFile(uid,'',value.company.logoId)):undefined;
   const previewDraft=async(value:RamsDraft)=>{const copy=structuredClone(value),logo=await draftLogo(copy);setPreview({filename:ramsFilename(copy.reference,copy.revision,true),editable:false,generate:async()=>ramsPdf(copy,logo)});};
   const view=async(record:IssuedRams)=>{setPreview({filename:ramsFilename(record.reference,record.revision),editable:false,issued:record.kind==='document',external:record.kind==='attachment',generate:()=>API.ramsOriginal(uid,record.id)});};
@@ -122,6 +133,7 @@ export function RamsPanel({uid,projectId,project,company,records}:{uid:string;pr
     </>:<>
       <div className="business-actions"><button disabled={busy} onClick={()=>void run(close)}><ArrowLeft size={16}/>Save and close</button><h2>{editor.title||'RAMS draft'}</h2></div>
       <p role="status">{saveStatus}</p>
+      {saveStatus==='Not saved. Retry before closing.'&&!pending&&<button disabled={busy} onClick={()=>void run(saveSeparateDraft)}><Copy size={16}/>Save as separate draft</button>}
       {pending&&<div className="business-warning"><p>An issue attempt is pending. Its original content is locked for safe retry.</p><button disabled={busy} onClick={()=>void run(async()=>{await API.retryRams(uid,pending);setPending(undefined);setEditor(null);draftRef.current=null;recordRef.current=null;await load();})}>Retry saved issue</button><button disabled={busy} onClick={()=>void run(async()=>{await API.unlockRamsDraft(uid,pending.id);setPending(undefined);})}>Return to draft if nothing was reserved</button></div>}
       <fieldset disabled={busy||Boolean(pending)}>
       <legend>Document details</legend><div className="business-fields">
@@ -137,13 +149,13 @@ export function RamsPanel({uid,projectId,project,company,records}:{uid:string;pr
       </fieldset>
       <fieldset disabled={busy||Boolean(pending)}><legend>Risk assessment</legend>
       <details><summary>Optional risk-scoring definitions</summary><p>Likelihood x severity = score (1-25). Scoring is optional; no score means automatic acceptance or that work is safe.</p><h3>Likelihood</h3>{LIKELIHOOD.map(v=><p key={v}>{v}</p>)}<h3>Severity</h3>{SEVERITY.map(v=><p key={v}>{v}</p>)}</details>
-      {editor.hazards.some(h=>h.initial||h.residual)&&<table aria-label="Likelihood by severity risk matrix" style={{width:'100%',tableLayout:'fixed',textAlign:'center'}}><thead><tr><th scope="col">L / S</th>{[1,2,3,4,5].map(s=><th scope="col" key={s}>{s}</th>)}</tr></thead><tbody>{[1,2,3,4,5].map(l=><tr key={l}><th scope="row">{l}</th>{[1,2,3,4,5].map(s=><td key={s}>{l*s}</td>)}</tr>)}</tbody></table>}
+      {editor.hazards.some(h=>h.initial||h.residual)&&<table aria-label="Likelihood by severity risk matrix" style={{width:'100%',tableLayout:'fixed',textAlign:'center'}}><caption>{RISK_MATRIX_NOTE}</caption><thead><tr><th scope="col">L / S</th>{[1,2,3,4,5].map(s=><th scope="col" key={s}>{s}</th>)}</tr></thead><tbody>{[5,4,3,2,1].map(l=><tr key={l}><th scope="row">{l}</th>{[1,2,3,4,5].map(s=><td key={s} aria-label={`${l*s} (${riskBand({likelihood:l,severity:s})})`}>{l*s}</td>)}</tr>)}</tbody></table>}
       {editor.hazards.map((h,index)=>{
         const update=(next:Hazard)=>change({...editor,hazards:editor.hazards.map(item=>item.id===h.id?next:item)});
         return <fieldset key={h.id}><legend>Hazard {index+1}</legend><Move index={index} length={editor.hazards.length} move={delta=>change({...editor,hazards:reordered(editor.hazards,index,delta)})} remove={()=>change({...editor,hazards:editor.hazards.filter(item=>item.id!==h.id),sections:editor.sections.map(s=>({...s,hazardIds:s.hazardIds.filter(id=>id!==h.id)}))})}/>
           {([['task','Activity / task'],['hazard','Hazard'],['harmed','Who may be harmed and how'],['controls','Existing control measures'],['further','Further controls / actions required'],['responsible','Person responsible']] as const).map(([key,label])=><Text area={key!=='responsible'} key={key} label={label} value={h[key]} onChange={value=>update({...h,[key]:value})}/>)}
           <div className="business-fields"><Text type="date" label="Action due date" value={h.due} onChange={value=>update({...h,due:value})}/><label>Action completion<select value={h.completion} onChange={e=>update({...h,completion:e.target.value as Hazard['completion']})}>{['Not started','In progress','Complete','Not applicable'].map(v=><option key={v}>{v}</option>)}</select></label></div>
-          {(['initial','residual'] as const).map(key=><div key={key}><label className="check"><input type="checkbox" checked={Boolean(h[key])} onChange={e=>update({...h,[key]:e.target.checked?{likelihood:null,severity:null}:null})}/>{key==='initial'?'Initial':'Residual'} risk score (optional)</label>{h[key]&&<div className="business-fields">{(['likelihood','severity'] as const).map(dimension=><label key={dimension}>{dimension}<select value={h[key]?.[dimension]??''} onChange={e=>update({...h,[key]:{...h[key]!,[dimension]:e.target.value?Number(e.target.value):null}})}><option value="">Not selected</option>{(dimension==='likelihood'?LIKELIHOOD:SEVERITY).map((value,i)=><option key={i} value={i+1}>{value}</option>)}</select></label>)}<p>Score: {riskValue(h[key])??'Not scored'}. Not a safety approval.</p></div>}</div>)}
+          {(['initial','residual'] as const).map(key=><div key={key}><label className="check"><input type="checkbox" checked={Boolean(h[key])} onChange={e=>update({...h,[key]:e.target.checked?{likelihood:null,severity:null}:null})}/>{key==='initial'?'Initial':'Residual'} risk score (optional)</label>{h[key]&&<div className="business-fields">{(['likelihood','severity'] as const).map(dimension=><label key={dimension}>{dimension}<select value={h[key]?.[dimension]??''} onChange={e=>update({...h,[key]:{...h[key]!,[dimension]:e.target.value?Number(e.target.value):null}})}><option value="">Not selected</option>{(dimension==='likelihood'?LIKELIHOOD:SEVERITY).map((value,i)=><option key={i} value={i+1}>{value}</option>)}</select></label>)}<p role="status">Score: {riskSummary(h[key])}</p></div>}</div>)}
         </fieldset>;
       })}<button onClick={()=>change({...editor,hazards:[...editor.hazards,blankHazard()]})}><Plus size={16}/>Add hazard</button></fieldset>
       <fieldset disabled={busy||Boolean(pending)}><legend>Method statement</legend>

@@ -33,6 +33,7 @@ const evolvedPatchMarkers = {
   'Android plugin product type read': 'val billing = requireBilling(call, "getProducts")',
   'Android plugin product type pass-through': 'billing.getProducts',
   'Android lazy billing product query call': 'billing.getProductsWithRecovery(',
+  'Android replace existing subscription billing flow': 'val previousSnapshot = subscriptionChangeSnapshot',
   'Android billing diagnostic snapshot accessor': 'fun getBillingDiagnostics(): BillingDiagnosticsSnapshot',
   'Android billing diagnostics bridge method': 'failedCheck", "billing_initialization_failed"',
   'Android plugin activity failure snapshot': 'billing.recordDiagnosticFailure(',
@@ -1609,6 +1610,28 @@ writeIfChanged(pluginPath, plugin);
 // Apply this last so earlier compatibility patches still recognise their anchors.
 // A plan change MUST carry the old token; never retry it as a separate purchase.
 let replacementImplementation = fs.readFileSync(implementationPath, 'utf8');
+replacementImplementation = replaceRequired(
+  replacementImplementation,
+  'class InAppPurchase(private val context: Context) {',
+  `internal fun billingIdentityForPurchase(
+    replacing: Boolean, originalAccountId: String?, originalProfileId: String?, currentAccountId: String?
+): Pair<String?, String?> = if (replacing) {
+    Pair(originalAccountId, originalProfileId)
+} else {
+    Pair(currentAccountId, null)
+}
+
+class InAppPurchase(private val context: Context) {`,
+  'Android preserve original replacement identity policy'
+);
+replacementImplementation = replaceRequired(
+  replacementImplementation,
+  '    private var productDetailsList = mutableListOf<ProductDetails>()',
+  `    private var productDetailsList = mutableListOf<ProductDetails>()
+    private data class SubscriptionChangeSnapshot(val purchases: List<Purchase>, val checkedAt: Long)
+    @Volatile private var subscriptionChangeSnapshot: SubscriptionChangeSnapshot? = null`,
+  'Android store-owned subscription identity snapshot'
+);
 if (!replacementImplementation.includes('fun getSubscriptionPurchasesForChange(')) {
   replacementImplementation = replaceRequired(
     replacementImplementation,
@@ -1651,6 +1674,7 @@ replacementImplementation = replaceBetween(
             if (completed) return
             completed = true
             handler.removeCallbacksAndMessages(null)
+            if (purchases == null) subscriptionChangeSnapshot = null
             callback(purchases, error)
         }
         fun query(attempt: Int) {
@@ -1688,7 +1712,9 @@ replacementImplementation = replaceBetween(
                                 }
                                 else -> {
                                     lastBillingFailedCheck = "none"
-                                    finish(purchases.filter { it.purchaseState == Purchase.PurchaseState.PURCHASED }.map { createTransactionDetails(it) }, null)
+                                    val owned = purchases.filter { it.purchaseState == Purchase.PurchaseState.PURCHASED }
+                                    subscriptionChangeSnapshot = SubscriptionChangeSnapshot(owned, android.os.SystemClock.elapsedRealtime())
+                                    finish(owned.map { createTransactionDetails(it) }, null)
                                 }
                             }
                         }
@@ -1700,6 +1726,7 @@ replacementImplementation = replaceBetween(
             }
         }
         handler.post {
+            subscriptionChangeSnapshot = null
             handler.postDelayed({
                 if (!completed) {
                     recordDiagnosticFailure("subscriptionReplacementQuery", "subscription_query_timeout", "Existing subscription check timed out.")
@@ -1735,6 +1762,45 @@ replacementImplementation = replaceRequired(
                      }
 `,
   'Android replace existing subscription billing flow'
+);
+replacementImplementation = replaceRequired(
+  replacementImplementation,
+  '                 val billingFlowParams = BillingFlowParams.newBuilder()\n',
+  `                 val previousSnapshot = subscriptionChangeSnapshot
+                 val previousPurchase = if (!oldPurchaseToken.isNullOrBlank() && !oldProductId.isNullOrBlank() &&
+                     previousSnapshot != null &&
+                     android.os.SystemClock.elapsedRealtime() - previousSnapshot.checkedAt in 0L..120000L) {
+                     previousSnapshot.purchases.singleOrNull {
+                         it.purchaseToken == oldPurchaseToken && oldProductId in it.products &&
+                             it.purchaseState == Purchase.PurchaseState.PURCHASED
+                     }
+                 } else null
+                 if (!oldPurchaseToken.isNullOrBlank() && previousPurchase == null) {
+                     pendingPurchaseCallbacks.remove(productId)
+                     userIdMapping.remove(productId)
+                     productTypeMapping.remove(productId)
+                     recordDiagnosticFailure("subscriptionIdentity", "original_purchase_unavailable", "The original store purchase must be refreshed before changing plans.")
+                     callback(PurchaseResult(status = "failed", errorCode = "ORIGINAL_PURCHASE_UNAVAILABLE", errorMessage = "The original Google Play subscription must be refreshed. Close and reopen the subscription screen and try again. No payment has been started."))
+                     return@ensureConnected
+                 }
+                 val billingIdentity = billingIdentityForPurchase(
+                     previousPurchase != null,
+                     previousPurchase?.accountIdentifiers?.obfuscatedAccountId,
+                     previousPurchase?.accountIdentifiers?.obfuscatedProfileId,
+                     userId
+                 )
+                 val billingFlowParams = BillingFlowParams.newBuilder()
+`,
+  'Android resolve replacement identity from the exact original purchase'
+);
+replacementImplementation = replaceRequired(
+  replacementImplementation,
+  `                         // Add userId as obfuscated account ID if provided
+                         userId?.let { setObfuscatedAccountId(it) }`,
+  `                         // Replacements retain both original store identifiers, including their absence.
+                         billingIdentity.first?.let { setObfuscatedAccountId(it) }
+                         billingIdentity.second?.let { setObfuscatedProfileId(it) }`,
+  'Android apply original account and profile identifiers'
 );
 const recoveredProductQuery = `    fun getProductsWithRecovery(productIds: List<String>, productType: String?, callback: (List<ProductDetails>?, String?) -> Unit) {
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -1916,5 +1982,37 @@ replacementPlugin = replaceRequired(
   'Android monthly subscription offer selection'
 );
 writeIfChanged(pluginPath, replacementPlugin);
+
+const identityTestPath = path.join(packageRoot, 'android', 'src', 'test', 'java', 'com', 'scgscorp', 'capacitorpluginpurchase', 'SubscriptionAccountIdentifiersTest.kt');
+const identityTests = `package com.scgscorp.capacitorpluginpurchase
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class SubscriptionAccountIdentifiersTest {
+    @Test fun replacementKeepsOriginalAccountAndProfile() {
+        assertEquals(Pair("original-account", "original-profile"), billingIdentityForPurchase(true, "original-account", "original-profile", "different-current-account"))
+    }
+    @Test fun replacementOfGuestPurchaseDoesNotIntroduceANewAccount() {
+        assertEquals(Pair<String?, String?>(null, null), billingIdentityForPurchase(true, null, null, "newly-signed-in-account"))
+    }
+    @Test fun signedOutReplacementKeepsOriginalIdentifiers() {
+        assertEquals(Pair("original-account", "original-profile"), billingIdentityForPurchase(true, "original-account", "original-profile", null))
+    }
+    @Test fun replacementDoesNotInventAProfile() {
+        assertEquals(Pair("original-account", null), billingIdentityForPurchase(true, "original-account", null, "current-account"))
+    }
+    @Test fun newPurchaseUsesCurrentAccountAndNoHistoricalProfile() {
+        assertEquals(Pair("current-account", null), billingIdentityForPurchase(false, "unused-original", "unused-profile", "current-account"))
+    }
+    @Test fun newGuestPurchaseRemainsAnonymous() {
+        assertEquals(Pair<String?, String?>(null, null), billingIdentityForPurchase(false, null, null, null))
+    }
+}
+`;
+fs.mkdirSync(path.dirname(identityTestPath), { recursive: true });
+if (!fs.existsSync(identityTestPath) || fs.readFileSync(identityTestPath, 'utf8') !== identityTests) {
+  fs.writeFileSync(identityTestPath, identityTests);
+}
 
 console.log('Patched capacitor-plugin-purchase Android subscription and Play Billing 9.0.0 support.');

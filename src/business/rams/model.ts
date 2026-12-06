@@ -63,7 +63,24 @@ export function copyRams(source: RamsDraft, revision = false, issuedId = ''): Ra
     issueDate: today(), reviewDate: '', briefings: [], copiedNeedsReview: true, copiedReviewed: false };
 }
 export function riskValue(score: RiskScore | null) {
-  return score?.likelihood && score.severity ? score.likelihood * score.severity : null;
+  return score && [score.likelihood, score.severity].every(v => Number.isInteger(v) && v! >= 1 && v! <= 5)
+    ? score.likelihood! * score.severity! : null;
+}
+export const RISK_MATRIX_NOTE = 'Likelihood (1-5) x severity (1-5): Low 1-5; Medium 6-10; High 11-16; Extreme 17-25. Low risk is acceptable with the recorded controls in place. Confirm controls are implemented and effective before work starts; review if conditions change.';
+export function riskBand(score: RiskScore | null): 'Low' | 'Medium' | 'High' | 'Extreme' | null {
+  const value = riskValue(score);
+  return value === null ? null : value <= 5 ? 'Low' : value <= 10 ? 'Medium' : value <= 16 ? 'High' : 'Extreme';
+}
+export function riskSummary(score: RiskScore | null): string {
+  const value = riskValue(score), band = riskBand(score);
+  if (value === null || band === null) return 'Not scored';
+  const action = {
+    Low: 'Acceptable with recorded controls in place.',
+    Medium: 'Review and reduce risk with further controls before work starts.',
+    High: 'Do not start work until risk has been reduced and reassessed.',
+    Extreme: 'Stop work. Reduce the risk and reassess before proceeding.',
+  }[band];
+  return `${value} (${band}) - ${action}`;
 }
 export function ramsIssues(draft: RamsDraft): string[] {
   const issues: string[] = [];

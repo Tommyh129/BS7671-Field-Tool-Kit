@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useBackHandler } from '../../hooks/useBackHandler';
 import { Plus, Save, FileText, Download, RefreshCw, Trash2, ArrowLeft, Undo2 } from 'lucide-react';
 import { Modal } from '../Projects';
 import { DocumentPreview, type PreviewRequest } from '../DocumentPreview';
@@ -18,6 +19,7 @@ export function Invoices({uid,records,company,project,openId}:{uid:string;record
   const [invoices,setInvoices]=useState<Invoice[]>([]),[selected,setSelected]=useState(''),[editing,setEditing]=useState<{id:string;value:InvoiceDraft}|null>(null);
   const [preview,setPreview]=useState<PreviewRequest|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[pending,setPending]=useState(false);
   const [fresh,setFresh]=useState(false);
+  useBackHandler(() => busy, true, 200);
   const [search,setSearch]=useState(''),[status,setStatus]=useState('All'),[from,setFrom]=useState(''),[to,setTo]=useState(''),[projectFilter,setProjectFilter]=useState('');
   const [method,setMethod]=useState('Bank transfer'),[amount,setAmount]=useState(''),[date,setDate]=useState(today()),[reference,setReference]=useState(''),[privateNote,setPrivateNote]=useState('');
   const [reason,setReason]=useState(''),[creditDate,setCreditDate]=useState(today()),[creditAmounts,setCreditAmounts]=useState<Record<number,string>>({});

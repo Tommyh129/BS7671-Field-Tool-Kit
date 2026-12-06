@@ -12,7 +12,7 @@ export const query = (path, filter) => ({ path, filter });
 const snapshot = (id, value) => ({
   id,
   exists: () => !!value,
-  data: () => structuredClone(value),
+  data: () => { const copy = structuredClone(value); controls.onSnapshotData?.(id); return copy; },
 });
 export async function getDoc(path) {
   if (controls.fail) throw Error("Offline test");
@@ -33,10 +33,12 @@ export async function getDocs(input) {
 }
 export async function runTransaction(_db, fn) {
   if (controls.fail) throw Error("Offline test");
-  return fn({
+  const result = await fn({
     get: getDoc,
     set: (path, value) => remote.set(path, structuredClone(value)),
   });
+  await controls.afterCommit?.();
+  return result;
 }
 export const getStorage = () => ({});
 export const ref = (_storage, path) => ({ path, name: path.split("/").at(-1) });

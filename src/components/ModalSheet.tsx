@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { motion } from 'motion/react';
+import { useBackHandler } from '../hooks/useBackHandler';
 
 interface ModalSheetProps {
   children: React.ReactNode;
@@ -21,6 +22,7 @@ export default function ModalSheet({
   const panelRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  useBackHandler(() => { onCloseRef.current(); return true; }, true, 100);
 
   useEffect(() => {
     panelRef.current?.scrollTo({ top: 0 });

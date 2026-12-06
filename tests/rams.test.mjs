@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ramsFixture} from './rams-fixture.mjs';
 import {blankCompany,blankProject} from '../src/business/model.ts';
-import {newRams,copyRams,ramsIssues,outstandingActions,riskValue,assertDraft} from '../src/business/rams/model.ts';
+import {newRams,copyRams,ramsIssues,outstandingActions,riskValue,riskBand,riskSummary,assertDraft} from '../src/business/rams/model.ts';
 import {issueRams,ramsPath,canonicalJson} from '../src/business/rams/engine.ts';
 import {ramsPdf} from '../src/business/rams/pdf.ts';
 import {capacityUsed,reserveStorage} from '../server/storage-allowance.ts';
@@ -31,9 +31,43 @@ test('complete user assessment validates without scoring and explicit review is 
   Object.assign(d.hazards[0],{responsible:'QA person',due:'2026-10-21'});assert.equal(outstandingActions(d).length,1);
   await assert.rejects(()=>issueRams(repository(),'a','project-a','doc-a',d,true,false,'Name'),/Confirm/);
 });
-test('risk ratings reject incomplete/out-of-range scores and never imply safety',()=>{
+test('risk ratings reject incomplete/out-of-range scores',()=>{
   const d=ramsFixture();d.hazards[0].residual={likelihood:1,severity:null};assert.ok(ramsIssues(d).some(s=>s.includes('select both')));
   assert.equal(riskValue(null),null);assert.equal(riskValue({likelihood:5,severity:5}),25);
+});
+
+test('all 25 risk matrix cells match the supplied likelihood by consequence matrix',()=>{
+  const expected = [
+    ['Low','Low','Low','Low','Low'],
+    ['Low','Low','Medium','Medium','Medium'],
+    ['Low','Medium','Medium','High','High'],
+    ['Low','Medium','High','High','Extreme'],
+    ['Low','Medium','High','Extreme','Extreme'],
+  ];
+  for(let l=1;l<=5;l++)for(let s=1;s<=5;s++){
+    const score={likelihood:l,severity:s};
+    assert.equal(riskValue(score),l*s);
+    assert.equal(riskBand(score),expected[l-1][s-1]);
+    assert.ok(riskSummary(score).startsWith(`${l*s} (${expected[l-1][s-1]})`));
+    assert.equal(riskSummary(score).includes('Acceptable with recorded controls in place.'),l*s<=5);
+  }
+});
+
+test('invalid or missing scores never show low risk or acceptance',()=>{
+  for(const score of [null,{likelihood:1,severity:null},{likelihood:0,severity:5},{likelihood:6,severity:1},{likelihood:1.5,severity:2},{likelihood:NaN,severity:1},{likelihood:1,severity:Infinity}]){
+    assert.equal(riskValue(score),null);assert.equal(riskBand(score),null);assert.equal(riskSummary(score),'Not scored');
+  }
+});
+
+test('PDF uses the same risk classifications and control-dependent acceptance as the editor',async()=>{
+  const d=ramsFixture();
+  d.hazards[0].initial={likelihood:5,severity:5};
+  d.hazards[0].residual={likelihood:1,severity:5};
+  const raw=await ramsPdf(d,undefined,true).text();
+  assert.match(raw,/Low 1-5; Medium 6-10; High 11-16; Extreme 17-25/);
+  assert.match(raw,/Acceptable with recorded controls in place/);
+  assert.match(raw,/Stop work/);
+  assert.doesNotMatch(raw,/No automatic acceptance threshold|Not a safety approval/);
 });
 test('duplication and templates reset review and all briefing/signature information',()=>{
   const d=ramsFixture();Object.assign(d,{reviewedBy:'old reviewer',reviewDate:'2026-12-01',copiedReviewed:true});

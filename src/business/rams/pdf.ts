@@ -1,6 +1,6 @@
 import { Document } from '../documents';
 import { ukDate } from '../model';
-import { RAMS_NOTE, LIKELIHOOD, SEVERITY, riskValue, type RamsDraft } from './model';
+import { RAMS_NOTE, LIKELIHOOD, SEVERITY, RISK_MATRIX_NOTE, riskSummary, type RamsDraft } from './model';
 
 export function ramsPdf(draft: RamsDraft, logo?: string, issued = false, declaration?: {name:string;at:string}): Blob {
   const d = new Document(`${draft.reference} | Revision ${draft.revision}`, draft.company, logo, {showBankDetails:false,showPaymentInstructions:false});
@@ -15,15 +15,15 @@ export function ramsPdf(draft: RamsDraft, logo?: string, issued = false, declara
   d.section('Site-specific conditions and interfaces',draft.siteConditions);
   d.paragraph('Risk assessment',12,true);
   if(draft.hazards.some(h=>h.initial||h.residual)){
-    d.section('Optional risk matrix', 'User-selected likelihood (1-5) x severity (1-5) = score (1-25). No automatic acceptance threshold is applied. A low score does not establish that work is safe.\n'+LIKELIHOOD.join('\n')+'\n'+SEVERITY.join('\n'));
-    d.table(['Likelihood / severity','1','2','3','4','5'],[1,2,3,4,5].map(l=>[String(l),...[1,2,3,4,5].map(s=>String(l*s))]),[80,20,20,20,20,20]);
+    d.section('Optional risk matrix', RISK_MATRIX_NOTE+'\n'+LIKELIHOOD.join('\n')+'\n'+SEVERITY.join('\n'));
+    d.table(['Likelihood / severity','1','2','3','4','5'],[5,4,3,2,1].map(l=>[String(l),...[1,2,3,4,5].map(s=>String(l*s))]),[80,20,20,20,20,20]);
   }
   draft.hazards.forEach((h,index)=>{
     d.paragraph(`Hazard ${index+1}: ${h.task}`,10,true);
     d.table(['Assessment field','User assessment'],[
       ['Hazard',h.hazard],['Who may be harmed and how',h.harmed],['Existing controls',h.controls],['Further actions',h.further||'None recorded'],
       ['Responsible / due / completion',[h.responsible,h.due?ukDate(h.due):'',h.completion].filter(Boolean).join(' | ')],
-      ['Initial / residual risk',`${riskValue(h.initial)??'Not scored'} / ${riskValue(h.residual)??'Not scored'}`],
+      ['Initial risk',riskSummary(h.initial)],['Residual risk',riskSummary(h.residual)],
     ],[55,125]);
   });
   d.paragraph('Method statement',12,true);

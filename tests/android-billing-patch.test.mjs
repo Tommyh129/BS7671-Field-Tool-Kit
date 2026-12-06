@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const java = 'android/src/main/java/com/scgscorp/capacitorpluginpurchase/';
 test('persistent Android billing patch is idempotent and preserves checkout guards', () => {
   const fixture = mkdtempSync(path.join(tmpdir(), 'sparky-billing-'));
-  const files = ['android/build.gradle', `${java}InAppPurchase.kt`, `${java}InAppPurchasePlugin.kt`];
+  const files = ['android/build.gradle', `${java}InAppPurchase.kt`, `${java}InAppPurchasePlugin.kt`, 'android/src/test/java/com/scgscorp/capacitorpluginpurchase/SubscriptionAccountIdentifiersTest.kt'];
   const target = path.join(fixture, 'node_modules/capacitor-plugin-purchase');
   try {
     for (const file of files) {
@@ -38,6 +38,15 @@ test('persistent Android billing patch is idempotent and preserves checkout guar
     assert.match(native, /setOldPurchaseToken\(oldPurchaseToken\)/);
     assert.match(native, /WITH_TIME_PRORATION/);
     assert.match(native, /subscription_payment_pending/);
+    assert.equal(native.split('val previousSnapshot = subscriptionChangeSnapshot').length - 1, 1);
+    assert.match(native, /it.purchaseToken == oldPurchaseToken && oldProductId in it.products/);
+    assert.match(native, /previousSnapshot.checkedAt in 0L\.\.120000L/);
+    assert.match(native, /previousPurchase\?\.accountIdentifiers\?\.obfuscatedAccountId/);
+    assert.match(native, /previousPurchase\?\.accountIdentifiers\?\.obfuscatedProfileId/);
+    assert.match(native, /billingIdentity.first\?\.let \{ setObfuscatedAccountId\(it\) \}/);
+    assert.match(native, /billingIdentity.second\?\.let \{ setObfuscatedProfileId\(it\) \}/);
+    assert.doesNotMatch(native, /userId\?\.let \{ setObfuscatedAccountId\(it\) \}/);
+    assert.match(first[3], /replacementOfGuestPurchaseDoesNotIntroduceANewAccount/);
   } finally {
     rmSync(fixture, {recursive:true, force:true});
   }

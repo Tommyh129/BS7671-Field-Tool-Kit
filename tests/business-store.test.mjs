@@ -4,7 +4,7 @@ import "fake-indexeddb/auto";
 import { auth, remote, files, controls } from "./business-fixtures.mjs";
 import * as S from "../src/business/store.ts";
 import { blankProject, calculationSnapshot } from "../src/business/model.ts";
-import {newRams} from '../src/business/rams/model.ts';
+import {newRams,copyRams} from '../src/business/rams/model.ts';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import HomeSummary from '../src/components/HomeSummary.tsx';
@@ -270,4 +270,89 @@ test('RAMS drafts persist with optimistic edit checks and retained projects cann
   remote.set(`users/owner-a/ramsProjectLocks/${project.id}`,{retained:true});navigator.onLine=true;
   await assert.rejects(()=>S.removeBusiness('owner-a',project.id),/retained RAMS/);
   assert.equal(changed.ownerUid,'owner-a');navigator.onLine=false;
+});
+
+test('RAMS Save and close cannot roll back a cloud acknowledgement received during a local save',async()=>{
+  const uid='rams-save-race';auth.currentUser={uid};navigator.onLine=false;
+  const project=await S.saveBusiness(uid,'project','',blankProject('RACE'),'race-project');
+  const original=await S.saveBusiness(uid,'ramsDraft',project.id,newRams(project.payload,{name:'Test'}),'race-draft');
+  const database=await new Promise((resolve,reject)=>{const request=indexedDB.open('sparkys-business-v1',1);request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
+  let acknowledgement;
+  const payload={...original.payload};
+  Object.defineProperty(payload,'title',{enumerable:true,get(){
+    // Queue the sync acknowledgement after saveBusiness's initial read but before its write.
+    acknowledgement=new Promise((resolve,reject)=>{
+      const tx=database.transaction('records','readwrite'),store=tx.objectStore('records'),request=store.get(`${uid}/${original.id}`);
+      request.onsuccess=()=>store.put({...request.result,baseRevision:1,sync:'synced'});
+      tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);
+    });
+    return 'Latest editor title';
+  }});
+  const saved=await S.saveBusiness(uid,'ramsDraft',project.id,payload,original.id,original.mutationId);
+  await acknowledgement;
+  assert.equal(saved.baseRevision,1);assert.equal(saved.payload.title,'Latest editor title');
+  const stored=(await S.readBusiness(uid)).find(r=>r.id===saved.id);
+  assert.equal(stored.baseRevision,1);assert.equal(stored.mutationId,saved.mutationId);
+  database.close();navigator.onLine=false;
+});
+
+test('an edit made during cloud upload retains its payload and inherits the acknowledged revision',async()=>{
+  const uid='rams-upload-race';auth.currentUser={uid};navigator.onLine=false;
+  const project=await S.saveBusiness(uid,'project','',blankProject('UPLOAD'),'upload-project');
+  navigator.onLine=true;await S.syncBusiness(uid);navigator.onLine=false;
+  const original=await S.saveBusiness(uid,'ramsDraft',project.id,newRams(project.payload,{name:'Test'}),'upload-draft');
+  controls.afterCommit=async()=>{
+    controls.afterCommit=undefined;navigator.onLine=false;
+    await S.saveBusiness(uid,'ramsDraft',project.id,{...original.payload,title:'Typed while uploading'},original.id,original.mutationId);
+  };
+  navigator.onLine=true;
+  try{await S.syncBusiness(uid);}finally{controls.afterCommit=undefined;navigator.onLine=false;}
+  let stored=(await S.readBusiness(uid)).find(r=>r.id===original.id);
+  assert.equal(stored.payload.title,'Typed while uploading');assert.equal(stored.baseRevision,1);assert.equal(stored.sync,'pending');
+  navigator.onLine=true;await S.syncBusiness(uid);navigator.onLine=false;
+  stored=(await S.readBusiness(uid)).find(r=>r.id===original.id);
+  assert.equal(stored.sync,'synced');assert.equal(stored.baseRevision,2);
+  assert.equal(remote.get(`users/${uid}/business/${original.id}`).payload.title,'Typed while uploading');
+});
+
+test('genuine RAMS conflicts remain protected and a separate copy preserves latest unsaved editor text',async()=>{
+  const uid='rams-upload-race';auth.currentUser={uid};navigator.onLine=false;
+  const original=(await S.readBusiness(uid)).find(r=>r.id==='upload-draft');
+  await S.saveBusiness(uid,'ramsDraft',original.projectId,{...original.payload,title:'Local branch'},original.id,original.mutationId);
+  const path=`users/${uid}/business/${original.id}`,cloud=remote.get(path);
+  remote.set(path,{...cloud,revision:cloud.revision+1,mutationId:'other-device',payload:{...cloud.payload,title:'Genuine remote edit'}});
+  navigator.onLine=true;await S.syncBusiness(uid);navigator.onLine=false;
+  const conflicted=(await S.readBusiness(uid)).find(r=>r.id===original.id);
+  assert.equal(conflicted.sync,'conflict');assert.equal(conflicted.payload.title,'Local branch');
+  await assert.rejects(()=>S.saveBusiness(uid,'ramsDraft',original.projectId,{...conflicted.payload,title:'Must not overwrite'},original.id,conflicted.mutationId),/Resolve the conflict/);
+  const recovered=await S.saveBusiness(uid,'ramsDraft',original.projectId,copyRams({...conflicted.payload,title:'Latest unsaved editor text'}));
+  assert.notEqual(recovered.id,original.id);assert.notEqual(recovered.payload.reference,original.payload.reference);
+  assert.equal(recovered.payload.title,'Latest unsaved editor text');
+  assert.equal(remote.get(path).payload.title,'Genuine remote edit');
+  assert.equal((await S.readBusiness(uid)).find(r=>r.id===original.id).payload.title,'Local branch');
+  navigator.onLine=false;
+});
+
+test('cloud refresh cannot overwrite a local edit committed after the refresh snapshot was read',async()=>{
+  const uid='rams-refresh-race';auth.currentUser={uid};navigator.onLine=false;
+  const project=await S.saveBusiness(uid,'project','',blankProject('REFRESH'),'refresh-project');
+  const draft=await S.saveBusiness(uid,'ramsDraft',project.id,newRams(project.payload,{name:'Test'}),'refresh-draft');
+  navigator.onLine=true;await S.syncBusiness(uid);navigator.onLine=false;
+  const database=await new Promise((resolve,reject)=>{const request=indexedDB.open('sparkys-business-v1',1);request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
+  let edit;
+  controls.onSnapshotData=id=>{
+    if(id!==draft.id)return;
+    controls.onSnapshotData=undefined;navigator.onLine=false;
+    edit=new Promise((resolve,reject)=>{
+      const tx=database.transaction('records','readwrite'),store=tx.objectStore('records'),request=store.get(`${uid}/${draft.id}`);
+      request.onsuccess=()=>store.put({...request.result,payload:{...request.result.payload,title:'Local edit during cloud refresh'},sync:'pending',mutationId:'queued-local-edit'});
+      tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);
+    });
+  };
+  navigator.onLine=true;
+  try{
+    await S.syncBusiness(uid);assert.ok(edit);await edit;
+    const stored=(await S.readBusiness(uid)).find(r=>r.id===draft.id);
+    assert.equal(stored.payload.title,'Local edit during cloud refresh');assert.equal(stored.sync,'pending');assert.equal(stored.mutationId,'queued-local-edit');
+  }finally{controls.onSnapshotData=undefined;navigator.onLine=false;database.close();}
 });

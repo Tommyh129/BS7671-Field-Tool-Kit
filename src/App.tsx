@@ -83,6 +83,8 @@ import { saveCalculation, clearLocalHistory, getHistory } from './services/histo
 import { auth, db } from './firebase';
 import { Capacitor } from '@capacitor/core';
 import { App as CapacitorApp } from '@capacitor/app';
+import { useBackHandler } from './hooks/useBackHandler';
+import { backNavigation, connectAndroidBack } from './services/backNavigation';
 import { Browser as CapacitorBrowser } from '@capacitor/browser';
 import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import { InAppPurchase } from 'capacitor-plugin-purchase';
@@ -1702,6 +1704,30 @@ ${formatSourceNotes(sourceIds, result.assumptions)}
 
   const goHome = () => leaveCurrentPage(AppMode.HOME);
   const goBack = () => leaveCurrentPage(backDestination(mode));
+
+  useEffect(() => {
+    if (Capacitor.getPlatform() === 'android')
+      return connectAndroidBack(CapacitorApp, () => backNavigation.dispatch());
+  }, []);
+  useBackHandler(() => purchaseAttempt.current || isLoggingIn || isDeletingAccount || privacyBusy || isSavingImage || isSavingPDF || isSavingTextPDF, true, 1000);
+  useBackHandler(() => {
+    if (showDeleteConfirm) setShowDeleteConfirm(false);
+    else if (showBillingDiagnostics) setShowBillingDiagnostics(false);
+    else if (showPostPurchaseAccountPrompt) setShowPostPurchaseAccountPrompt(false);
+    else if (showLoginModal) setShowLoginModal(false);
+    else if (showUpgradeModal) setShowUpgradeModal(false);
+    else if (showTextShareMenu) setShowTextShareMenu(false);
+    else if (showShareMenu) setShowShareMenu(false);
+    else if (showMethodInfo) setShowMethodInfo(false);
+    else if (showSettingsModal) setShowSettingsModal(false);
+    else return false;
+    return true;
+  }, true, 90);
+  useBackHandler(async () => {
+    if (mode === AppMode.HOME) await CapacitorApp.minimizeApp();
+    else goBack();
+    return true;
+  });
 
   const handleModeChange = (newMode: AppMode) => {
     const proModes = [

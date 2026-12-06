@@ -15,8 +15,9 @@ or offer IDs; do not substitute `business-subsciption` or `1-monthfreetrial`.
    actual Android product even if Google Play successfully completes payment.
    Commit and push the local source first if deploying from GitHub. Google
    source builds use `gcp-build` to compile both web assets and the server.
-   Start this source with `npm start` (`node build/server/server.cjs`), not an
-   older generated `server.js` left in an AI Studio deployment.
+   For a buildpack image, retain its default entrypoint, which invokes the
+   package start script after configuring runtime paths. Do not override the
+   Cloud Run command with bare `npm`; it can fail before the launcher sets PATH.
    The production entry point loads Vite only in development, so pruning
    development dependencies does not prevent the server from starting.
 2. Set `ANDROID_BUSINESS_PRODUCT_ID` and `VITE_ANDROID_BUSINESS_PRODUCT_ID` to
@@ -65,8 +66,8 @@ gcloud run deploy the-sparkys-mate \
   --project=gen-lang-client-0031083600 \
   --region=europe-west1 \
   --source=. \
-  --command=npm \
-  --args=start \
+  --command="" \
+  --args="" \
   --update-env-vars=NODE_ENV=production
 ```
 

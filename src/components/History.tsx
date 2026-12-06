@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { CalculationHistory } from '../types';
 import { getHistory, deleteHistoryItem } from '../services/historyService';
+import { useBackHandler } from '../hooks/useBackHandler';
 
 interface HistoryProps {
   onSelect: (item: CalculationHistory) => void;
@@ -36,6 +37,7 @@ export default function History({ onSelect, userId }: HistoryProps) {
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedItem, setSelectedItem] = useState<CalculationHistory | null>(null);
+  useBackHandler(() => { setSelectedItem(null); return true; }, !!selectedItem, 100);
 
   useEffect(() => {
     const fetchHistory = async () => {

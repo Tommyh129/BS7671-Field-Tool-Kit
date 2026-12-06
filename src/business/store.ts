@@ -143,6 +143,25 @@ async function writeLocal(record: BusinessRecord) {
   );
   notify();
 }
+async function updateLocal(uid: string, id: string, change: (current: BusinessRecord | undefined) => BusinessRecord | undefined) {
+  const database = await openDB();
+  requireOwner(uid);
+  const result = await new Promise<BusinessRecord | undefined>((resolve, reject) => {
+    const tx = database.transaction('records', 'readwrite'), store = tx.objectStore('records');
+    const request = store.get(key(uid, id));
+    let result: BusinessRecord | undefined, failure: unknown;
+    request.onsuccess = () => {
+      try {
+        result = change(request.result);
+        if (result) store.put({ ...result, key: key(uid, id) });
+      } catch (error) { failure = error; tx.abort(); }
+    };
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = tx.onabort = () => reject(failure || Error('The record could not be saved on this device.'));
+  });
+  if (result) notify();
+  return result;
+}
 export async function saveBusiness<K extends Kind>(
   uid: string,
   kind: K,
@@ -200,18 +219,18 @@ export async function saveBusiness<K extends Kind>(
     sync: "pending",
     deleted: false,
   };
-  if (expectedMutationId !== undefined) {
-    const database=await openDB();
-    await new Promise<void>((resolve,reject)=>{
-      const tx=database.transaction('records','readwrite'),store=tx.objectStore('records'),read=store.get(key(uid,id));
-      let conflict=false;
-      read.onsuccess=()=>{if(read.result?.mutationId!==expectedMutationId){conflict=true;tx.abort();return;}store.put({...record,key:key(uid,id)});};
-      tx.oncomplete=()=>resolve();tx.onerror=tx.onabort=()=>reject(Error(conflict?'This RAMS draft changed while you were editing. Reload or keep a separate copy.':'The draft could not be saved on this device.'));
-    });
-    notify();
-  } else await writeLocal(record);
+  const saved = await updateLocal(uid, id, current => {
+    if (kind === 'ramsDraft' && current?.sync === 'conflict') throw Error('This RAMS draft changed on another device. Resolve the conflict before editing.');
+    if (expectedMutationId !== undefined && current?.mutationId !== expectedMutationId)
+      throw Error('This RAMS draft changed while you were editing. Reload or keep a separate copy.');
+    if (current && (current.kind !== kind || current.projectId !== projectId || current.deleted)) throw Error('This record reference is already in use.');
+    if (kind === 'quote' && current && !immutableIssuedUpdate(current.payload as Quote, json as Quote)) throw Error('Issued documents cannot be overwritten. Create a new revision.');
+    if (kind === 'calculation' && current) throw Error('Saved calculations are immutable. Save a new snapshot instead.');
+    // Sync can acknowledge a prior edit between the initial read and this transaction.
+    return { ...record, createdAt: current?.createdAt ?? record.createdAt, baseRevision: current?.baseRevision ?? 0 };
+  });
   void syncBusiness(uid);
-  return record;
+  return saved as BusinessRecord<K>;
 }
 export async function removeBusiness(uid: string, id: string, cascade = false) {
   requireOwner(uid);
@@ -455,26 +474,18 @@ export function syncBusiness(uid: string): Promise<void> {
           else if (record.deleted)
             for (const id of assetIds(record))
               await deleteAsset(uid, record.projectId, id);
-          const latest = (await readBusiness(uid)).find(
-            (item) => item.id === record.id
-          );
-          if (latest)
-            await writeLocal({
+          await updateLocal(uid, record.id, latest => latest ? ({
               ...latest,
-              baseRevision: revision,
+              baseRevision: Math.max(latest.baseRevision, revision),
               sync:
-                latest.mutationId === record.mutationId ? "synced" : "pending",
-              error: undefined,
+                latest.mutationId === record.mutationId ? "synced" : latest.sync === 'conflict' ? 'conflict' : "pending",
+              error: latest.sync === 'conflict' ? latest.error : undefined,
               ...(record.deleted && latest.mutationId === record.mutationId
                 ? { payload: {} as never }
                 : {}),
-            });
+            }) : undefined);
         } catch (error) {
-          const latest = (await readBusiness(uid)).find(
-            (item) => item.id === record.id
-          );
-          if (latest?.mutationId === record.mutationId)
-            await writeLocal({
+          await updateLocal(uid, record.id, latest => latest?.mutationId === record.mutationId ? ({
               ...latest,
               sync:
                 (error as Error).message === "BUSINESS_CONFLICT"
@@ -485,24 +496,23 @@ export function syncBusiness(uid: string): Promise<void> {
                   ? "Changed on another device. Your local changes are retained; resolve before retrying."
                   : (error as Error).message?.startsWith('Business storage is full') ? (error as Error).message
                   : "Cloud sync failed. Your copy is saved on this device. Check access rules, Storage setup and your connection, then retry.",
-            });
+            }) : undefined);
         }
       }
       const remote = await getDocs(collection(db, "users", uid, "business"));
-      const local = await readBusiness(uid);
       for (const item of remote.docs) {
         requireOwner(uid);
-        const before = local.find((record) => record.id === item.id);
-        if (before && before.sync !== "synced") continue;
         const data = item.data();
-        if (before && data.revision < before.baseRevision) continue;
-        await writeLocal({
+        await updateLocal(uid, item.id, before => {
+          if (before && (before.sync !== 'synced' || data.revision < before.baseRevision)) return undefined;
+          return {
           ...data,
           id: item.id,
           ownerUid: uid,
           baseRevision: data.revision,
           sync: "synced",
-        } as BusinessRecord);
+          } as BusinessRecord;
+        });
       }
       window.dispatchEvent(
         new CustomEvent("sparkys-business-sync-complete", { detail: uid })

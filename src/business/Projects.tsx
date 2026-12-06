@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { onAuthStateChanged } from "firebase/auth";
+import { useBackHandler } from '../hooks/useBackHandler';
 import {
   Plus,
   ArrowLeft,
@@ -132,6 +133,11 @@ export function Modal({
   const container = useRef<HTMLDivElement>(null);
   const closeAction = useRef(close);
   closeAction.current = close;
+  useBackHandler(() => {
+    const editable = container.current?.querySelector('input:not(:disabled):not([type="hidden"]), textarea:not(:disabled), select:not(:disabled)');
+    if (!editable || window.confirm('Close this screen? Unsaved edits may be lost.')) closeAction.current();
+    return true;
+  }, !hidden, 100);
   useEffect(() => {
     if (hidden) return;
     const previous = document.activeElement as HTMLElement | null;
@@ -1012,6 +1018,16 @@ export function ProjectsWorkspace({
   const [calcName, setCalcName] = useState("");
   const [caption, setCaption] = useState("");
   const [notes, setNotes] = useState("");
+  useBackHandler(() => busy, true, 200);
+  useBackHandler(() => {
+    const savedNotes = (records.find(r => r.id === projectId && r.kind === 'project') as RecordOf<'project'> | undefined)?.payload.notes || '';
+    if (projectId && tab === 'Notes' && notes !== savedNotes && !window.confirm('Leave project notes? Unsaved edits will be lost.')) return true;
+    if (invoiceOverview) { setInvoiceOverview(false); setInvoiceOpenId(''); }
+    else if (projectId && tab !== 'Overview') setTab('Overview');
+    else if (projectId) { setProjectId(''); setTab('Overview'); }
+    else return false;
+    return true;
+  }, true, 10);
   useEffect(
     () =>
       onAuthStateChanged(auth, (user) => {
