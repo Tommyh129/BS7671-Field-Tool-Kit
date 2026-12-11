@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "1.1.2",
+  "version": "1.1.8",
   "type": "module",
   "scripts": {
     "test": "node --import ./scripts/register-test-loader.mjs --test tests/electrical.test.mjs tests/dc-cable.test.mjs tests/business.test.mjs tests/branding.test.mjs tests/invoices.test.mjs tests/subscriptions.test.mjs tests/android-billing-patch.test.mjs tests/billing-deployment.test.mjs tests/invoiced-licences.test.mjs tests/rams.test.mjs tests/back-navigation.test.mjs && node --import ./scripts/business-test-loader.mjs --test tests/business-store.test.mjs && npm run test:privacy",
